@@ -783,6 +783,7 @@ table.hl td.pc .no{color:#c0392b}
   <div class="tab"        id="tabMSSlots">🕘 MS Slots</div>
   <div class="tab"        id="tabDidMgr">☎ DID Manager</div>
   <div class="tab-more" id="tabMore" title="City Summary and LRM View — the detailed review tables"></div>
+  <div id="teamSwitch" style="display:none;align-items:center;gap:6px;margin-left:auto;font-size:12px"><label for="teamSel">Team</label><select id="teamSel" onchange="setTeam(this.value)"><option value="PS">Presales</option><option value="IS">Inside Sales</option></select></div>
   <div class="whoami" id="whoami"></div>
 </div>
 
@@ -1026,7 +1027,7 @@ function loadData(opts) {
   document.getElementById('btnApplyDates').disabled = true;
   setLoading();
 
-  fetch('/api/dashboard?from=' + from + '&to=' + to + (LEADS_TABS[activeTab] ? '&leads=1' : ''),
+  fetch('/api/dashboard?from=' + from + '&to=' + to + '&team=' + TEAM + (LEADS_TABS[activeTab] ? '&leads=1' : ''),
         { cache: (opts && opts.force) ? 'reload' : 'default',
           headers: AUTH.token ? { Authorization: 'Bearer ' + AUTH.token } : {} })
     .then(function(r) {
@@ -1050,10 +1051,41 @@ function loadData(opts) {
     });
 }
 
+/* TEAM SWITCH (25 Nov 2026). Inside Sales = IS_TL_MAP roster, call numbers only:
+   target-, meeting- and lead-based tabs are hidden for IS. Server pins non-leadership
+   viewers to their own team; the switch shows only when both are allowed. */
+var TEAM = (function(){ try { return localStorage.getItem('lrm_team') || 'PS'; } catch (e) { return 'PS'; } })();
+var IS_HIDDEN_TABS = ['tabDist','tabFloor','tabAction','tabEODR','tabSpeed','tabCoverage','tabDepth','tabMSSlots','tabDidMgr'];
+function setTeam(t) {
+  TEAM = t === 'IS' ? 'IS' : 'PS';
+  try { localStorage.setItem('lrm_team', TEAM); } catch (e) {}
+  if (typeof leadsLoading !== 'undefined') leadsLoading = false;
+  loadData({ force: true });
+}
+function applyTeam() {
+  if (D && D.team) { TEAM = D.team; try { localStorage.setItem('lrm_team', TEAM); } catch (e) {} }
+  var both = D && D.teams && D.teams.IS && D.teams.PS;
+  var sw = document.getElementById('teamSwitch'); if (sw) sw.style.display = both ? 'flex' : 'none';
+  var sel = document.getElementById('teamSel'); if (sel) sel.value = TEAM;
+  var isIS = TEAM === 'IS', activeHidden = false;
+  /* IS = call numbers only: drop meeting / score / target columns from the tables. */
+  if (!window.ROLLUP_COLS_ALL) window.ROLLUP_COLS_ALL = ROLLUP_COLS.slice();
+  ROLLUP_COLS = isIS ? ROLLUP_COLS_ALL.filter(function(c){ return !/^(ms|meetingDone)/.test(c.k); }) : ROLLUP_COLS_ALL.slice();
+  if (isIS && D && D.agentCols) D.agentCols = D.agentCols.filter(function(c){ return !/^(MS\b|MS |Meeting|MD|Score|Final Rank|Rank|Progress|Delta|DS)/i.test(c); });
+  IS_HIDDEN_TABS.forEach(function(id){
+    var el = document.getElementById(id); if (!el) return;
+    if (isIS && el.classList.contains('active')) activeHidden = true;
+    el.style.display = isIS ? 'none' : '';
+  });
+  document.title = isIS ? 'Inside Sales — Ozonetel' : document.title.replace('Inside Sales — Ozonetel', 'LRM Dashboard');
+  if (activeHidden) { var a = document.getElementById('tabAgent'); if (a) setTimeout(function(){ a.click(); }, 0); }
+}
+
 function onData(data) {
   document.getElementById('btnRefresh').disabled    = false;
   document.getElementById('btnApplyDates').disabled = false;
   D = data;
+  applyTeam();
   applyRole();
   document.getElementById('dateLabel').textContent = (D.dateLabel || '—')
     /* Duplicate (date, LRM) rows in the Ozontel tab are ignored server-side
@@ -1082,7 +1114,7 @@ function ensureLeads(name) {
   leadsLoading = true;
   var from = document.getElementById('fromDate').value;
   var to   = document.getElementById('toDate').value;
-  fetch('/api/dashboard?from=' + from + '&to=' + to + '&leads=1',
+  fetch('/api/dashboard?from=' + from + '&to=' + to + '&team=' + TEAM + '&leads=1',
         { headers: AUTH.token ? { Authorization: 'Bearer ' + AUTH.token } : {} })
     .then(function(r){ return r.ok ? r.json() : null; })
     .then(function(d){
