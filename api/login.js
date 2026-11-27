@@ -17,17 +17,24 @@ const ID_COLS = [
 ];
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
+/* Inside Sales roster (25 Nov 2026): IS_TL_MAP, same header shape. Optional — absent tab = no IS sign-ins. */
 async function rosterEmails() {
-  const rows = await cachedRead(readSheet, 'LRM_TL_MAP');
+  const set = await tabEmails('LRM_TL_MAP');
+  try { (await tabEmails('IS_TL_MAP')).forEach(e => set.add(e)); } catch (e) { /* tab absent */ }
+  return set;
+}
+
+async function tabEmails(tab) {
+  const rows = await cachedRead(readSheet, tab);
   const hdr = ((rows && rows[0]) || []).map(h => String(h || '').trim().toLowerCase());
   const idx = ID_COLS.map(c => hdr.findIndex(h => c.some(n => n.toLowerCase() === h))).filter(i => i >= 0);
-  if (!idx.length) throw new Error('LRM_TL_MAP: no email columns found in header row');
+  if (!idx.length) throw new Error(tab + ': no email columns found in header row');
   const set = new Set();
   for (let i = 1; i < rows.length; i++) {
     const r = rows[i] || [];
     idx.forEach(j => { const v = normEmail(r[j]); if (EMAIL_RE.test(v)) set.add(v); });
   }
-  if (!set.size) throw new Error('LRM_TL_MAP: roster is empty');
+  if (!set.size) throw new Error(tab + ': roster is empty');
   return set;
 }
 

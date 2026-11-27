@@ -389,11 +389,36 @@ export default async function handler(req, res) {
     if (!hasInRange) { effFrom = effTo = latestDate; fellBack = true; }
 
     // ── 2. Hierarchy: LRM -> City / TL / ZSM / ADOS ───────────────────────────
-    const mapRaw = await read('LRM_TL_MAP');
+    /* TEAM SWITCH (25 Nov 2026). Inside Sales has its own roster tab IS_TL_MAP (same
+       header shape as LRM_TL_MAP). The Ozontel feed already carries every agent; the
+       roster tab chosen here decides whose calls are counted and who sees what.
+       ?team=IS | PS. Non-full-access viewers are pinned to the team(s) they sit in. */
+    const psRaw = await read('LRM_TL_MAP');
+    let isRaw = [];
+    try { isRaw = await read('IS_TL_MAP'); } catch (e) { isRaw = []; }
+    const idsOf = (raw) => {
+      const h = ((raw && raw[0]) || []).map(x => String(x || '').trim().toLowerCase());
+      const cols = [['email ids','email id','lrm email','agent id'],['lrm tl email id','tl email'],['lrm dzsm email id','dzsm email','zsm email'],['ados email id','lrm ados email id','ados email','ados']]
+        .map(c => h.findIndex(x => c.includes(x))).filter(i => i >= 0);
+      const s = new Set();
+      for (let i = 1; i < (raw || []).length; i++) cols.forEach(j => { const v = norm((raw[i] || [])[j]); if (v.includes('@')) s.add(v); });
+      return s;
+    };
+    const inPS = idsOf(psRaw).has(viewerEmail), inIS = idsOf(isRaw).has(viewerEmail);
+    const fullView = !auth.configured || !!auth.fullAccess;
+    const qTeam = String(req.query.team || '').toUpperCase();
+    let team = qTeam === 'IS' ? 'IS' : qTeam === 'PS' ? 'PS' : '';
+    if (!fullView) {
+      if (team === 'IS' && !inIS) team = '';
+      if (team === 'PS' && !inPS) team = '';
+      if (!team) team = inPS ? 'PS' : inIS ? 'IS' : 'PS';
+    } else if (!team) team = 'PS';
+    const teams = { PS: fullView || inPS, IS: isRaw.length > 1 && (fullView || inIS) };
+    const mapRaw = team === 'IS' ? isRaw : psRaw;
     const mHdr   = (mapRaw[0] || []).map(h => String(h).trim());
     const iEmail   = findCol(mHdr, ['Email IDs', 'Email ID', 'LRM Email', 'Agent Id']);
     const iCluster = findCol(mHdr, ['Cluster', 'City']);
-    const iTLName  = findCol(mHdr, ['Reporting Team Lead', 'TL Name']);
+    const iTLName  = findCol(mHdr, team === 'IS' ? ['Reporting Team Lead', 'TL Name', 'LRM TL'] : ['Reporting Team Lead', 'TL Name']);
     const iTLEmail = findCol(mHdr, ['LRM TL Email ID', 'TL Email']);
     const iZSM     = findCol(mHdr, ['LRM DZSM Email ID', 'DZSM Email', 'ZSM Email', 'DZSM', 'ZSM']);
     const iADOS    = findCol(mHdr, ['ADOS Email ID', 'LRM ADOS Email ID', 'ADOS Email', 'ADOS']);
@@ -404,10 +429,13 @@ export default async function handler(req, res) {
        Anything else on the mapping sheet (TL, ZSM, ADOS, support roles) is hierarchy
        context, not headcount, and must never enter the roster or the LRM count.
        If the Role column is missing the sheet is pre-role — everyone is kept. */
-    const roleIsLRM = (v) => {
-      const s = String(v || '').trim().toLowerCase().replace(/[\s_]+/g, '-');
-      return s === 'lrm' || s === 'lrm-pilot';
-    };
+    const roleIsLRM = team === 'IS'
+      /* IS roles aren't fixed yet: every row is an agent unless it names a manager level. */
+      ? (v) => !/\b(tl|team lead|team leader|zsm|dzsm|ados|manager|head)\b/i.test(String(v || ''))
+      : (v) => {
+        const s = String(v || '').trim().toLowerCase().replace(/[\s_]+/g, '-');
+        return s === 'lrm' || s === 'lrm-pilot';
+      };
 
     const cityMap = {}, tlMap = {}, nameMap = {};
     const adosSet = new Set(), zsmSet = new Set(), tlSet = new Set(), lrmSet2 = new Set(), mapEmails = new Set();
@@ -1217,6 +1245,7 @@ export default async function handler(req, res) {
           age: li(['Age (days)']), flag: li(['Flag']),
           mongo: li(['Lead Mongo Id', 'Mongo Id', '_id']),
           connects: li(['Connected Calls']), best: li(['Best Talk (s)']),
+          score: li(['Lead Score', 'Priority Score']),
         };
         for (let i = 1; i < lRaw.length; i++) {
           const r = lRaw[i];
@@ -1245,6 +1274,8 @@ export default async function handler(req, res) {
             // coverage-leads.sql v2: connected-but-under-2-min rows carry connects > 0.
             connects: q.connects < 0 ? 0 : num(r[q.connects]),
             bestTalk: q.best < 0 ? null : num(r[q.best]),
+            // v3: sort key only (blank = never queued -> null, sorts last).
+            score: (q.score < 0 || String(r[q.score] == null ? '' : r[q.score]).trim() === '') ? null : num(r[q.score]),
           });
         }
         /* The SQL already ordered this as a QUEUE — never dialled first, then
@@ -1935,6 +1966,7 @@ export default async function handler(req, res) {
         canSeeTLView:  role === 'ADOS' || role === 'ZSM' || role === 'VIEWER',
         scopeSize: scoped.length,
       },
+      team, teams,
       rosterRows: rosterAll.map(r => ({ ...r, _inScope: inScope(norm(r['Agent Id'])) })),
       totals, cityRows, adosRows, zsmRows, tlRows, hourlyRows, hourlyHasMS,
       speedRows, speedHas, speedBuckets: SPEED_BUCKETS, msScheduleRows,
